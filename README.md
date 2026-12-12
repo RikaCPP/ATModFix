@@ -2,6 +2,10 @@
 
 Findet und repariert Mod-Abhängigkeitsprobleme in ATLauncher-Instanzen (Forge, NeoForge, Fabric).
 
+> **Hinweis:** Dieses Projekt wurde von einer KI geschrieben (Claude von Anthropic, über den Hermes Agent) –
+> Code, Tests und Dokumentation. Geprüft wurde es mit den unten beschriebenen Tests und an echten Instanzen,
+> trotzdem gilt: vor dem Anwenden einer Reparatur den Plan lesen; Sicherungen legt das Tool selbst an.
+
 ## Installation
 
 Python ≥ 3.11, nur Standardbibliothek. Linux (liest `/proc`, um den laufenden ATLauncher zu finden).
@@ -82,3 +86,7 @@ python3 -m unittest tests.test_versions_differential    # gegen Original-Java-Bi
 python3 -m unittest tests.test_crash_history            # gegen echte Forge-Starts aus den Logs
 python3 -m unittest tests.test_e2e                      # 10 Szenarien auf KOPIEN der Instanzen (Netz nötig)
 ```
+
+## Lizenz
+
+MIT – siehe [LICENSE](LICENSE).
