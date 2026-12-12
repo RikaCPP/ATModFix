@@ -20,6 +20,10 @@ _CAUSED = re.compile(r"Caused by: ([\w.$]+(?:Error|Exception|Throwable))(?::\s*(
 _NOSUCH = re.compile(r"java\.lang\.(NoSuchMethodError|NoSuchFieldError|NoClassDefFoundError|ClassNotFoundException|"
                      r"AbstractMethodError|IncompatibleClassChangeError):\s*'?([^'\n]*)'?")
 _MIXIN_MOD = re.compile(r"(?:Mixin apply for mod|from mod) ([a-z0-9_\-]+)")
+_LIFECYCLE_MOD = re.compile(r"Failed to register automatic subscribers\. ModID: ([a-z0-9_\-]+)"
+                            r"|Caught exception from .*?\(([a-z0-9_\-]+)\)"
+                            r"|Exception caught during firing event.*?mod ([a-z0-9_\-]+)")
+_MISSING_CLASS = re.compile(r"(?:ClassNotFoundException|NoClassDefFoundError):\s*'?([\w.$/]+)")
 _FIELD_OWNER = re.compile(r"Class ([\w.$/]+) does not have member field")
 _ABSTRACT_OWNER = re.compile(r"of (?:interface|abstract class|class) ([\w.$/]+)")
 _ICCE_OWNER = re.compile(r"(?:Found|Expected) (?:interface|class) ([\w.$/]+)")
@@ -115,6 +119,7 @@ class Suspect:
     modid: str
     version: str | None
     reason: str
+    missing_class: str | None = None     # Klasse, die diese Mod liefern müsste (z. B. 'yesman.epicfight.api.X')
     jar: Path | None = None              # aktuelles Jar im mods-Ordner
     last_good_jar: Path | None = None    # Jar vom letzten funktionierenden Start (Cache/disabledmods)
     last_good_version: str | None = None
@@ -228,6 +233,25 @@ def _class_owner(inst: Instance, jars: list[JarInfo], cls: str) -> JarInfo | Non
     return None
 
 
+def _package_owner(jars: list[JarInfo], cls: str) -> JarInfo | None:
+    """Jar, das die meisten Klassen im Paket der fehlenden Klasse enthält (Klasse selbst fehlt ja)."""
+    parts = cls.replace(".", "/").split("/")[:-1]
+    for depth in range(len(parts), 2, -1):
+        prefix = "/".join(parts[:depth]) + "/"
+        best, best_n = None, 0
+        for j in jars:
+            try:
+                with zipfile.ZipFile(j.path) as z:
+                    n = sum(1 for x in z.namelist() if x.startswith(prefix) and x.endswith(".class"))
+            except (OSError, zipfile.BadZipFile):
+                continue
+            if n > best_n:
+                best, best_n = j, n
+        if best is not None:
+            return best
+    return None
+
+
 def _gpu_hint() -> str | None:
     try:
         ver = Path("/proc/driver/nvidia/version").read_text().split("Module")[1].split()[2]
@@ -293,7 +317,32 @@ def last_crash(inst: Instance) -> CrashInfo | None:
             ver = fm.version if fm else None
         info.suspects.append(Suspect(modid, ver, reason, jar=j.path if j else None))
 
-    if outcome == "runtime":
+    lifecycle = "broken mod state" in text or "Failed to complete lifecycle event" in text
+    if lifecycle and outcome in ("ok", "unknown"):
+        outcome = info.outcome = "runtime"
+    if lifecycle:
+        info.detail.append("Forge konnte nicht alle Mods laden und lief im „broken mod state“ weiter. Fehlender Ton, "
+                           "fehlende Registry-Einträge und spätere Abstürze sind dann Folgefehler.")
+        for m in _LIFECYCLE_MOD.finditer(text):
+            mod = next(g for g in m.groups() if g)
+            window = text[m.end(): m.end() + 4000]
+            mc = _MISSING_CLASS.search(window)
+            if mc:
+                cls = mc.group(1).replace("/", ".")
+                info.exception = f"{mod} konnte nicht geladen werden: Klasse {cls} fehlt"
+                owner = _class_owner(inst, current, cls) or _package_owner(current, cls)
+                om = _first_mod(owner, platforms) if owner else None
+                if om and om[0] != mod:
+                    add_suspect(om[0], f"{mod} braucht die Klasse {cls}, die in dieser Version von {om[0]} fehlt")
+                    for s in info.suspects:
+                        if s.modid == om[0]:
+                            s.missing_class = cls
+                add_suspect(mod, f"konnte beim Start nicht geladen werden (fehlende Klasse {cls})")
+            else:
+                info.exception = info.exception or f"{mod} konnte beim Start nicht geladen werden"
+                add_suspect(mod, "konnte beim Start nicht geladen werden")
+            break
+    if outcome == "runtime" and not info.suspects:
         causes = list(_CAUSED.finditer(text))
         if causes:
             last = causes[-1]
@@ -305,6 +354,7 @@ def last_crash(inst: Instance) -> CrashInfo | None:
                 if mod not in _IGNORED_MODULES and not mod.startswith(("java.", "jdk.", "cpw.", "net.minecraftforge")):
                     add_suspect(mod, "steht im Stacktrace der Absturzursache")
                     break
+    if outcome == "runtime":
         for m in _MOD_SECTION.finditer(report_text):
             details = m.group(2)
             fm = re.search(r"Failure message: (.+)", details)

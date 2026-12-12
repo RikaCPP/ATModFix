@@ -156,9 +156,21 @@ class E2E(unittest.TestCase):
 
     # S5: Laufzeit-Absturz (projectile_damage 3.2.3) -> letzte funktionierende Version
     def test_s5_crash_fix(self):
+        import gzip
         root = make_copy("DSDungeons")
         mods = root / "mods"
-        # mtime der Mods vor das Log setzen, damit der Zustand dem des Absturzes entspricht
+        # Zustand vom August herstellen: projectile_damage 3.2.3 + damaliges Absturz-Log als latest.log
+        for p in mods.glob("projectile_damage-*.jar"):
+            p.unlink()
+        shutil.copy2(SRC / "downloads/projectile_damage-forge-3.2.3+1.20.1.jar", mods)
+        npe = [g for g in sorted((root / "logs").glob("*.log.gz"), key=lambda g: g.stat().st_mtime)
+               if b"ModList.get()" in gzip.open(g).read()]
+        self.assertTrue(npe, "kein Log mit dem projectile_damage-Absturz gefunden")
+        (root / "logs/latest.log").write_bytes(gzip.open(npe[-1]).read())
+        os.utime(root / "logs/latest.log", (npe[-1].stat().st_mtime, npe[-1].stat().st_mtime))
+        for r in (root / "crash-reports").glob("*.txt"):
+            if r.stat().st_mtime > npe[-1].stat().st_mtime:
+                r.unlink()
         t = (root / "logs/latest.log").stat().st_mtime - 3600
         for p in mods.iterdir():
             os.utime(p, (t, t))

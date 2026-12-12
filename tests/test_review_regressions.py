@@ -221,6 +221,33 @@ class ReviewRegressions(unittest.TestCase):
         ap.undo(inst, log=lambda s: None)
         self.assertEqual(names(root / "mods"), before)
 
+    # Realfall DSDungeons 12.12.: battle_arts braucht Klasse, die nur eine bestimmte Epic-Fight-Version hat
+    def test_lifecycle_missing_class_finds_version_containing_it(self):
+        root = self.S / "inst"
+        mk(root / "mods/lib-17.jar", "libmod", "17", extra={"com/lib/api/Other.class": b"\xca\xfe", "com/lib/Core.class": b"\xca\xfe"})
+        mk(root / "mods/caller.jar", "caller", "1.0", [("libmod", "[10,)")])
+        v16 = mk(self.S / "cache/lib-16.jar", "libmod", "16", extra={"com/lib/api/ex/Needed.class": b"\xca\xfe"})
+        v17 = root / "mods/lib-17.jar"
+        (root / "logs").mkdir(parents=True)
+        (root / "logs/latest.log").write_text(
+            "[10:00:00] [main/INFO]: start\n"
+            "[10:00:01] [modloading-worker-0/ERROR]: Failed to register automatic subscribers. ModID: caller, class x.Y\n"
+            "java.lang.NoClassDefFoundError: com/lib/api/ex/Needed\n"
+            "Caused by: java.lang.ClassNotFoundException: com.lib.api.ex.Needed\n"
+            "[10:00:02] [Render thread/FATAL]: Failed to complete lifecycle event CONSTRUCT, 1 errors found\n"
+            "[10:00:03] [Render thread/ERROR]: Error starting SoundSystem. Turning off sounds & music\n"
+            "Caused by: java.lang.IllegalStateException: Registry is already frozen\n")
+        inst = forge(root)
+        crash._jar_cache.clear()
+        ci = crash.last_crash(inst)
+        self.assertEqual(ci.outcome, "runtime")
+        self.assertEqual([s.modid for s in ci.suspects][:1], ["libmod"])
+        self.assertEqual(ci.suspects[0].missing_class, "com.lib.api.ex.Needed")
+        r = Resolver(inst, Fake({"libmod": [read_jar(v17), v16][1:] and [v17, v16]}), log=lambda s: None)
+        r.project_of_sha1[read_jar(v17).sha1] = "libmod"
+        acts, notes = r.crash_actions(ci, inst.read_jars())
+        self.assertEqual([(a.kind, a.modid, a.new_version) for a in acts], [("replace", "libmod", "16")], notes)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

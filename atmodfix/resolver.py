@@ -340,6 +340,40 @@ class Resolver:
             manual.append(f"Download-Limit ({self.max_downloads} Jars) erreicht – mit --max-downloads erhöhen und erneut versuchen.")
         return Plan(self.inst, actions, before, after, manual)
 
+    def _version_with_class(self, cur: JarInfo, modid: str, cls: str):
+        import zipfile
+        entry = cls.replace(".", "/") + ".class"
+        from datetime import datetime
+        cur_v = self.version_of_sha1.get(cur.sha1) or {}
+
+        def ts(d: str) -> float:
+            try:
+                return datetime.fromisoformat(d.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return 0.0
+        ref = ts(cur_v.get("date_published", "")) if cur_v else 0.0
+        for pid in self._projects_for_jar(cur) or self._projects_for_modid(modid, analyze(self.inst, [cur]), []):
+            cands = self._candidates(pid)
+            if ref:  # zeitlich nächste Versionen zuerst – die Klasse kam/ging meist in einer Nachbarversion
+                cands = sorted(cands, key=lambda c: abs(ts(c.date) - ref))
+            for c in cands[: SCAN_PER_PROJECT * 3]:
+                if c.sha1 == cur.sha1:
+                    continue
+                jar = self._fetch(c)
+                if jar is None:
+                    return None
+                m = self._root_mod(jar, modid)
+                if m is None:
+                    break
+                try:
+                    with zipfile.ZipFile(jar.path) as z:
+                        has = entry in z.NameToInfo
+                except (OSError, zipfile.BadZipFile):
+                    has = False
+                if has and self._basic_ok(jar):
+                    return c, jar, m
+        return None
+
     def crash_actions(self, info, jars: list[JarInfo]) -> tuple[list[Action], list[str]]:
         """Maßnahmen gegen einen Laufzeit-Absturz: letzte funktionierende Version, neuere Release, sonst deaktivieren."""
         from .metadata import read_jar
@@ -363,6 +397,17 @@ class Resolver:
                              f"bitte die Mod aktualisieren, die es mitbringt.")
                 continue
             why = f"Absturz beim letzten Start, verdächtig: {s.modid} {s.version or ''} ({s.reason})"
+            # 0. fehlende Klasse: Version suchen, die sie wirklich enthält
+            if s.missing_class:
+                hit = self._version_with_class(cur, s.modid, s.missing_class)
+                if hit:
+                    c, jar, m = hit
+                    acts.append(Action("replace", why + f"; {m.version} enthält {s.missing_class}", old=cur, new=c,
+                                       new_jar=jar, old_version=s.version, new_version=m.version, modid=s.modid))
+                    break  # Hauptursache behoben – die aufrufende Mod bleibt unangetastet
+                notes.append(f"Keine Version von {s.modid} für MC {self.inst.mc_version} auf Modrinth enthält "
+                             f"{s.missing_class} (geprüft: bis zu {SCAN_PER_PROJECT * 3} Versionen).")
+                continue  # Besitzer der Klasse nicht blind ändern; die aufrufende Mod wird als Nächstes behandelt
             # 1. Version vom letzten funktionierenden Start
             if s.last_good_jar is not None and s.last_good_version and s.last_good_version != s.version:
                 gj = read_jar(s.last_good_jar)
@@ -405,6 +450,8 @@ class Resolver:
         """Mehrfachänderungen an derselben Datei zusammenfassen (A→B, B→C  ⇒  A→C)."""
         out: list[Action] = []
         for act in actions:
+            if act.kind == "replace" and act.old is not None and act.new_jar is not None and act.old.sha1 == act.new_jar.sha1:
+                continue
             prev = next((o for o in out if o.new_jar is not None and act.old is o.new_jar), None)
             if prev is None:
                 out.append(act)
@@ -428,7 +475,8 @@ class Resolver:
             else:
                 out.append(prev)
                 out.append(act)
-        return out
+        return [a for a in out if not (a.kind == "replace" and a.old is not None and a.new_jar is not None
+                                       and a.old.sha1 == a.new_jar.sha1)]
 
     def _manual_hints(self, after: Analysis) -> list[str]:
         hints = []
