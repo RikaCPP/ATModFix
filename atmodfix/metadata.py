@@ -75,6 +75,8 @@ class JarInfo:
     service_jar: bool = False
     errors: list[str] = field(default_factory=list)
     has_pack_mcmeta: bool = False
+    srg_refs: int = 0      # Aufrufe von Vanilla-Methoden unter SRG-Namen (m_12345_)
+    named_refs: int = 0    # ... unter Klarnamen (Mojang-Mappings) – in Forge <=1.20.4 zur Laufzeit nicht vorhanden
 
     @property
     def filename(self) -> str:
@@ -333,6 +335,11 @@ def read_jar(path: Path) -> JarInfo:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             _scan_zip(z, jar, None, 0)
+            if jar.platforms.get("forge") or jar.platforms.get("neoforge"):
+                from .bytecode import vanilla_ref_counts
+                jar.srg_refs, jar.named_refs = vanilla_ref_counts(
+                    z.read(i) for i in z.infolist()
+                    if i.filename.endswith(".class") and i.file_size < 4 * 1024 * 1024)
     except zipfile.BadZipFile:
         jar.errors.append("keine gültige Jar/Zip-Datei")
     return jar

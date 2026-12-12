@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Iterator
 
-from .analyze import (DUPLICATE, ERROR, INCOMPATIBLE, LOADER, MINECRAFT, MISSING, VERSION, WARNING, Analysis,
+from .analyze import (BAD_BUILD, DUPLICATE, ERROR, INCOMPATIBLE, LOADER, MINECRAFT, MISSING, VERSION, WARNING, Analysis,
                       Problem, Provider, analyze, effective_platforms, loader_display, satisfied)
 from .instance import Instance
 from .metadata import JarInfo, ModInfo
@@ -247,6 +247,34 @@ class Resolver:
                               new_version=m.version, modid=A.modid)]
                 break
 
+    def _rebuild_options(self, p: Problem, a: Analysis, why: str) -> Iterator[list[Action]]:
+        """Fehlerhaft gebautes Jar durch eine korrekt gebaute Datei ersetzen – dieselbe Version bevorzugt."""
+        A, jar_a = p.owner, p.owner_jar
+        if A is None or jar_a is None:
+            return
+        pids = self._projects_for_jar(jar_a) or self._projects_for_modid(A.modid, a, [])
+        for pid in pids:
+            cands = self._candidates(pid)
+            same = [c for c in cands if c.version_number.split("+")[0].split("-")[0] == A.version
+                    or A.version in c.version_number]
+            ordered = same + [c for c in cands if c not in same and c.version_type == "release"]
+            for c in ordered[:SCAN_PER_PROJECT]:
+                if c.sha1 == jar_a.sha1:
+                    continue
+                jar = self._fetch(c)
+                if jar is None:
+                    return
+                m = self._root_mod(jar, A.modid)
+                if m is None:
+                    break
+                if jar.srg_refs == 0 and jar.named_refs >= 10:
+                    continue
+                if not self._basic_ok(jar):
+                    continue
+                yield [Action("replace", why, old=jar_a, new=c, new_jar=jar, old_version=A.version + " (kaputter Build)",
+                              new_version=m.version, modid=A.modid)]
+                return
+
     def _enable_options(self, p: Problem, a: Analysis, disabled: list[JarInfo], why: str) -> Iterator[list[Action]]:
         cons = self._constraints(a, p.target)
         for j in disabled:
@@ -270,6 +298,8 @@ class Resolver:
             yield from self._owner_options(p, a, why)
         elif p.kind == INCOMPATIBLE:
             yield from self._owner_options(p, a, why)
+        elif p.kind == BAD_BUILD:
+            yield from self._rebuild_options(p, a, why)
         elif p.kind == DUPLICATE and p.severity == WARNING:
             yield [Action("remove", f"Ältere Kopie von „{p.target}“ – {loader_display(self.inst)} lädt sie ohnehin nicht.",
                           old=j) for j in p.extra_jars]
@@ -296,7 +326,7 @@ class Resolver:
         for _ in range(MAX_ITER):
             a = analyze(self.inst, state)
             todo = [p for p in a.problems if p.key not in failed and (
-                (p.severity == ERROR and p.kind in (MISSING, VERSION, MINECRAFT, INCOMPATIBLE)) or
+                (p.severity == ERROR and p.kind in (MISSING, VERSION, MINECRAFT, INCOMPATIBLE, BAD_BUILD)) or
                 (p.severity == WARNING and p.kind == DUPLICATE))]
             if not todo:
                 break

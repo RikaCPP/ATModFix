@@ -275,6 +275,23 @@ class E2E(unittest.TestCase):
             apply_mod.apply_plan(plan, inst, log=lambda s: None)
         self.assertEqual(snapshot(mods), before)
 
+    # S11: fehlerhaft gebauter CurseForge-Upload (EnhancedVisuals 1.8.31, Realfall 12.12.) -> korrekt gebaute Datei
+    def test_s11_bad_build_replaced(self):
+        root = make_copy("DSDungeons")
+        mods = root / "mods"
+        for p in mods.glob("EnhancedVisuals*.jar"):
+            p.unlink()
+        bad = SRC / "downloads/EnhancedVisuals_FORGE_v1.8.31_mc1.20.1.jar"
+        if read_jar(bad).srg_refs != 0:
+            self.skipTest("kaputter CurseForge-Build nicht mehr im Download-Cache")
+        shutil.copy2(bad, mods)
+        self.assertEqual([e.kind for e in errors(root)], ["BAD_BUILD"])
+        rc, out = run("reparieren", "DSDungeons", "--anwenden", "-j")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(errors(root), [])
+        new = next(mods.glob("EnhancedVisuals*.jar"))
+        self.assertGreater(read_jar(new).srg_refs, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

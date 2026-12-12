@@ -19,6 +19,7 @@ WRONG_LOADER = "WRONG_LOADER"  # Jar ist für einen anderen Loader
 BAD_METADATA = "BAD_METADATA"
 NO_METADATA = "NO_METADATA"
 NOT_JAR = "NOT_JAR"
+BAD_BUILD = "BAD_BUILD"        # Jar nicht für die Loader-Laufzeit umbenannt (fehlerhafter Upload)
 RECOMMENDS = "RECOMMENDS"
 
 ERROR, WARNING, INFO = "error", "warning", "info"
@@ -141,6 +142,19 @@ def _builtins(inst: Instance) -> dict[str, str]:
     return b
 
 
+def _srg_runtime(inst: Instance) -> bool:
+    """Forge 1.17–1.20.4 (und NeoForge 1.20.1) benennen Vanilla zur Laufzeit mit SRG-Namen."""
+    try:
+        v = MavenVersion(inst.mc_version)
+        if v.compare(MavenVersion("1.17")) < 0:
+            return False
+        if inst.loader == "forge":
+            return v.compare(MavenVersion("1.20.4")) <= 0
+        return inst.loader == "neoforge" and inst.mc_version == "1.20.1"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _forge_mandatory_strict(inst: Instance) -> bool:
     """Forge bis 1.20.1 verlangt 'mandatory' in jeder Abhängigkeit und kennt 'type' nicht."""
     if inst.loader != "forge":
@@ -229,6 +243,12 @@ def analyze(inst: Instance, jars: list[JarInfo], *, other_files: list[Path] | No
                                         owner_jar=jar))
             continue
         files.append((jar, jar.mods_for(plat), False))
+        if plat in ("forge", "neoforge") and _srg_runtime(inst) and jar.srg_refs == 0 and jar.named_refs >= 10:
+            problems.append(Problem(BAD_BUILD, ERROR,
+                                    f"{jar.filename} ist fehlerhaft gebaut: {jar.named_refs} Aufrufe von Minecraft-Methoden "
+                                    f"unter Entwicklernamen statt SRG-Namen – stürzt mit NoSuchMethodError ab "
+                                    f"(typisch für einen kaputten Upload; andere Datei derselben Version nehmen).",
+                                    owner=jar.mods_for(plat)[0], owner_jar=jar, target=jar.mods_for(plat)[0].modid))
         nested_plats = [plat] if plat in ("fabric", "quilt") else [plat]
         for np in nested_plats:
             for nm in jar.nested_for(np):
