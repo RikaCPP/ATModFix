@@ -233,6 +233,8 @@ def minecraft_running_in(inst: Instance) -> list[int]:
     root = str(inst.root.resolve())
     pids = []
     for pid, args in _proc_cmdlines():
+        if not os.path.basename(args[0]).startswith("java"):
+            continue  # nur JVMs zählen – Shells/greps mit dem Pfad in der Befehlszeile sind kein Minecraft
         joined = " ".join(args)
         if root in joined and ("net.minecraft" in joined or "cpw.mods" in joined or "fabricmc" in joined
                                or "--gameDir" in joined or "bootstraplauncher" in joined.lower()):

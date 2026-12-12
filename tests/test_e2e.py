@@ -221,8 +221,15 @@ class E2E(unittest.TestCase):
         (mods / "irons_lib-1.20.1-2.1.0.jar").unlink()
         shutil.copy2(SRC / "downloads/irons_lib-1.20.1-1.0.2.1.jar", mods)
         before = snapshot(mods)
-        fake = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "net.minecraft.client.main.Main",
-                                 "--gameDir", str(root)])
+        # argv[0] = "java": wie eine echte JVM; zusätzlich eine Shell mit demselben Pfad, die NICHT zählen darf
+        fake = subprocess.Popen(["java", "-c", "import time; time.sleep(60)", "net.minecraft.client.main.Main",
+                                 "--gameDir", str(root)], executable=sys.executable)
+        from atmodfix.instance import minecraft_running_in
+        shell = subprocess.Popen(["sh", "-c", f"sleep 30 # {root} net.minecraft --gameDir"])
+        time.sleep(0.3)
+        self.assertEqual(minecraft_running_in(load_instance(root)), [fake.pid])
+        shell.kill()
+        shell.wait()
         try:
             time.sleep(0.3)
             rc, out = run("reparieren", "DSDungeons", "--anwenden", "-j")
