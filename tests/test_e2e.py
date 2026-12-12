@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-TESTDIR = Path(os.environ.get("ATMODFIX_TESTDIR", Path.home() / ".hermes/cache/scratch/atmodfix-e2e"))
+TESTDIR = Path(os.environ.get("ATMODFIX_TESTDIR", Path(tempfile.gettempdir()) / "atmodfix-e2e"))
 os.environ["ATMODFIX_BACKUPS"] = str(TESTDIR / "backups")
 
 from atmodfix import apply as apply_mod  # noqa: E402

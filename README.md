@@ -2,6 +2,23 @@
 
 Findet und repariert Mod-Abhängigkeitsprobleme in ATLauncher-Instanzen (Forge, NeoForge, Fabric).
 
+## Installation
+
+Python ≥ 3.11, nur Standardbibliothek. Linux (liest `/proc`, um den laufenden ATLauncher zu finden).
+
+```
+git clone https://github.com/RikaCPP/ATModFix.git
+cd ATModFix
+python3 -m atmodfix liste
+```
+
+Optional als Befehl `atmodfix` (z. B. `~/.local/bin/atmodfix`):
+
+```sh
+#!/bin/sh
+PYTHONPATH="$HOME/ATModFix" exec python3 -m atmodfix "$@"
+```
+
 ## Benutzung
 
 ```
