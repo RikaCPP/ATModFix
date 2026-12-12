@@ -121,7 +121,13 @@ def print_plan(plan) -> None:
     else:
         print("Keine automatischen Änderungen möglich oder nötig.")
     rest = plan.after.errors
+    new = plan.new_errors
     print()
+    if new:
+        print(c("31;1", f"ACHTUNG: Dieser Plan würde {len(new)} neue(n) Fehler verursachen:"))
+        print_problems(new, False)
+        print()
+        rest = [p for p in rest if p not in new]
     if rest:
         print(c("31;1", f"Danach bleiben {len(rest)} Fehler:"))
         print_problems(rest, False)
@@ -147,6 +153,10 @@ def cmd_reparieren(args) -> int:
     print(c("2", f"\n({src.requests} Modrinth-Anfragen, {src.downloads} Downloads)"))
     if not plan.actions:
         return 1 if plan.after.errors else 0
+    if plan.new_errors and args.anwenden and not args.trotzdem:
+        print(c("31;1", "\nNicht angewendet, weil der Plan neue Fehler verursachen würde. "
+                        "Mit --trotzdem trotzdem ausführen."))
+        return 2
     if not args.anwenden:
         extra = " --absturz" if getattr(args, "absturz", False) else ""
         print(f"\nNichts wurde verändert. Zum Ausführen: atmodfix reparieren {inst.root.name}{extra} --anwenden")
@@ -189,10 +199,17 @@ def cmd_rueckgaengig(args) -> int:
     except (ApplyError, OSError) as e:
         print(c("31;1", str(e)))
         return 2
-    print(c("32;1", "Rückgängig gemacht.") + f" ({bdir.name})")
+    import json as _json
+    hints = _json.loads((bdir / "manifest.json").read_text()).get("rueckgaengig_hinweise") or []
+    if hints:
+        print(c("33;1", "Teilweise rückgängig gemacht – bitte prüfen:") + f" ({bdir})")
+        for h in hints:
+            print("  • " + h)
+    else:
+        print(c("32;1", "Rückgängig gemacht.") + f" ({bdir.name})")
     after = _analysis(inst)
     print(f"Prüfung danach: {len(after.errors)} Fehler, {len(after.warnings)} Warnungen.")
-    return 0
+    return 1 if hints else 0
 
 
 def cmd_absturz(args) -> int:
@@ -230,6 +247,7 @@ def main(argv=None) -> int:
     s.add_argument("--offline", action="store_true", help="nur Modrinth-Cache benutzen")
     s.add_argument("--max-downloads", type=int, default=80)
     s.add_argument("--absturz", action="store_true", help="auch die Ursache des letzten Absturzes beheben")
+    s.add_argument("--trotzdem", action="store_true", help="auch anwenden, wenn der Plan neue Fehler verursacht")
     s.set_defaults(func=cmd_reparieren)
 
     s = sub.add_parser("rueckgaengig", aliases=["rückgängig", "undo"], help="letzte Reparatur rückgängig machen")

@@ -55,6 +55,12 @@ class Plan:
     def unresolved(self) -> list[Problem]:
         return self.after.errors
 
+    @property
+    def new_errors(self) -> list[Problem]:
+        """Fehler, die erst durch diesen Plan entstehen würden (z. B. nicht auflösbare Folgeabhängigkeiten)."""
+        old = {p.key for p in self.before.errors}
+        return [p for p in self.after.errors if p.key not in old]
+
 
 def _state_after(state: list[JarInfo], acts: list[Action]) -> list[JarInfo]:
     out = list(state)
@@ -298,7 +304,6 @@ class Resolver:
             self.log(f"• {p.message}")
             before_keys = {q.key for q in a.errors}
             accepted = None
-            fallback = None
             for acts in self._options(p, a, disabled):
                 if any(changes[act.modid] >= MAX_CHANGES_PER_MOD for act in acts if act.modid):
                     continue
@@ -315,10 +320,7 @@ class Resolver:
                 if not foreign:
                     accepted = (acts, new_state, sig)
                     break
-                if len(a2.errors) < len(a.errors) and (fallback is None or len(foreign) < fallback[3]):
-                    fallback = (acts, new_state, sig, len(foreign))
-            if accepted is None and fallback is not None:
-                accepted = fallback[:3]
+                # Änderungen, die eine andere, bisher funktionierende Mod kaputtmachen, werden nie übernommen.
             if accepted is None:
                 failed.add(p.key)
                 self.log("  → keine automatische Lösung gefunden")
@@ -408,17 +410,22 @@ class Resolver:
                 out.append(act)
                 continue
             out.remove(prev)
-            if act.kind == "remove":
+            if act.kind in ("remove", "disable"):
                 if prev.kind == "replace":
-                    out.append(Action("remove", act.reason, old=prev.old))
-                continue
+                    out.append(Action(act.kind, act.reason, old=prev.old, modid=act.modid))
+                continue  # add/enable + entfernen = nichts tun
             if prev.kind == "add":
                 out.append(Action("add", act.reason, new=act.new, new_jar=act.new_jar, new_version=act.new_version,
                                   modid=act.modid))
             elif prev.kind == "replace":
                 out.append(Action("replace", act.reason, old=prev.old, new=act.new, new_jar=act.new_jar,
                                   old_version=prev.old_version, new_version=act.new_version, modid=act.modid))
-            else:  # enable, dann ersetzt
+            elif prev.kind == "enable":
+                # Deaktiviertes Jar wurde erst aktiviert und dann ersetzt: es bleibt einfach in disabledmods,
+                # stattdessen wird das neue Jar hinzugefügt.
+                out.append(Action("add", act.reason, new=act.new, new_jar=act.new_jar, new_version=act.new_version,
+                                  modid=act.modid))
+            else:
                 out.append(prev)
                 out.append(act)
         return out

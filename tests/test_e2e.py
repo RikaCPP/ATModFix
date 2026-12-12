@@ -85,6 +85,7 @@ class E2E(unittest.TestCase):
         print("\n  Originale unverändert (Prüfsummen aller Jars verglichen).")
 
     def setUp(self):
+        apply_mod.BACKUP_ROOT = TESTDIR / "backups"
         if (TESTDIR / "backups").exists():
             shutil.rmtree(TESTDIR / "backups")
 

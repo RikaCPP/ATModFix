@@ -107,6 +107,22 @@ class Instance:
     java_version: int | None
     fml_version: str | None = None   # NeoForge: FancyModLoader-Version (für loaderVersion-Prüfung)
     raw: dict = field(default_factory=dict, repr=False)
+    libraries_dir: Path | None = None
+
+    @property
+    def libs(self) -> Path:
+        return self.libraries_dir or (self.root.parent.parent / "libraries")
+
+    def loader_jar(self) -> Path | None:
+        """Jar des Fabric-/Quilt-Loaders aus der ATLauncher-Bibliothek (bringt eigene Mods mit, z. B. mixinextras)."""
+        v = self.loader_version
+        cands = {"fabric": [f"net/fabricmc/fabric-loader/{v}/fabric-loader-{v}.jar"],
+                 "quilt": [f"org/quiltmc/quilt-loader/{v}/quilt-loader-{v}.jar"]}.get(self.loader, [])
+        for base in (self.libs, FLATPAK_DIR / "libraries"):
+            for c in cands:
+                if (base / c).is_file():
+                    return base / c
+        return None
 
     @property
     def mods_dir(self) -> Path:

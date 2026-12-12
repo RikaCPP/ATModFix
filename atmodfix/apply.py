@@ -55,6 +55,9 @@ def apply_plan(plan: Plan, inst: Instance, log=print) -> Path:
     leaving = set()
     for a in plan.actions:
         if a.kind in ("replace", "remove", "enable", "disable"):
+            expected_dir = inst.disabled_dir if a.kind == "enable" else mods
+            if a.old.path.parent.resolve() != expected_dir.resolve():
+                raise ApplyError(f"{a.old.path} liegt nicht in {expected_dir.name}/ – Plan ist inkonsistent, nichts verändert.")
             if not a.old.path.is_file():
                 raise ApplyError(f"{a.old.path} existiert nicht mehr – bitte neu planen.")
             if _sha1(a.old.path) != a.old.sha1:
@@ -78,7 +81,12 @@ def apply_plan(plan: Plan, inst: Instance, log=print) -> Path:
         raise ApplyError("Der Plan würde dieselbe Datei zweimal anlegen – bitte neu planen.")
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    bdir = backup_dir_for(inst) / stamp
+    base = backup_dir_for(inst)
+    bdir = base / stamp
+    n = 1
+    while bdir.exists():
+        n += 1
+        bdir = base / f"{stamp}-{n}"
     (bdir / "entfernt").mkdir(parents=True, exist_ok=False)
     manifest = {
         "instanz": str(inst.root),
@@ -127,9 +135,13 @@ def apply_plan(plan: Plan, inst: Instance, log=print) -> Path:
             _write_manifest(mpath, manifest)
     except BaseException as e:
         log(f"Fehler beim Anwenden ({e}) – rolle zurück …")
-        _revert_steps(inst, bdir, list(reversed(done)), log)
-        manifest["status"] = "zurückgerollt"
+        probs = _revert_steps(inst, bdir, list(reversed(done)), log)
+        manifest["status"] = "zurückgerollt" if not probs else "zurückrollen unvollständig"
+        manifest["rueckroll_hinweise"] = probs
         _write_manifest(mpath, manifest)
+        if probs:
+            raise ApplyError(f"Fehler beim Anwenden ({e}). Zurückrollen UNVOLLSTÄNDIG: " + "; ".join(probs)
+                             + f" – Sicherung: {bdir}") from e
         raise
     manifest["status"] = "angewendet"
     manifest["nachher"] = sorted([[p.name, _sha1(p)] for p in inst.enabled_jars()])
@@ -202,7 +214,7 @@ def undo(inst: Instance, name: str | None = None, log=print) -> Path:
     pids = minecraft_running_in(inst)
     if pids:
         raise ApplyError(f"Minecraft läuft gerade mit dieser Instanz (PID {', '.join(map(str, pids))}). Bitte zuerst beenden.")
-    backups = [b for b in list_backups(inst) if b[1].get("status") == "angewendet"]
+    backups = [b for b in list_backups(inst) if b[1].get("status") in ("angewendet", "läuft")]
     if name:
         backups = [b for b in backups if b[0].name == name]
     if not backups:

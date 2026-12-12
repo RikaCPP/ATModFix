@@ -98,6 +98,30 @@ def effective_platforms(inst: Instance) -> list[str]:
     return inst.platforms()
 
 
+_loader_cache: dict = {}
+
+
+def _loader_bundled(inst: Instance) -> dict[str, str]:
+    """Mods, die der Fabric-/Quilt-Loader selbst mitbringt (z. B. mixinextras) – wie Fabric sie bereitstellt."""
+    p = inst.loader_jar()
+    if p is None:
+        return {}
+    if p not in _loader_cache:
+        from .metadata import read_jar
+        out: dict[str, str] = {}
+        try:
+            j = read_jar(p)
+            for plat in ("fabric", "quilt"):
+                for m in j.mods_for(plat) + j.nested_for(plat):
+                    out.setdefault(m.modid, m.version)
+                    for alias in m.provides:
+                        out.setdefault(alias, m.version)
+        except OSError:
+            pass
+        _loader_cache[p] = out
+    return _loader_cache[p]
+
+
 def _builtins(inst: Instance) -> dict[str, str]:
     b = {"minecraft": inst.mc_version}
     if inst.loader == "forge":
@@ -112,7 +136,19 @@ def _builtins(inst: Instance) -> dict[str, str]:
             b["quilt_loader"] = inst.loader_version
         if inst.java_version:
             b["java"] = str(inst.java_version)
+        for k, v in _loader_bundled(inst).items():
+            b.setdefault(k, v)
     return b
+
+
+def _forge_mandatory_strict(inst: Instance) -> bool:
+    """Forge bis 1.20.1 verlangt 'mandatory' in jeder Abhängigkeit und kennt 'type' nicht."""
+    if inst.loader != "forge":
+        return False
+    try:
+        return MavenVersion(inst.mc_version).compare(MavenVersion("1.20.1")) <= 0
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def loader_display(inst: Instance) -> str:
@@ -152,6 +188,13 @@ def _too_old(inst: Instance, dep: Dependency, prov: Provider) -> bool | None:
         return bool(dep.range.lower_violated(_ver(inst, prov.version)))
     except Exception:  # noqa: BLE001
         return None
+
+
+def _with_kind(d: Dependency, kind: str) -> Dependency:
+    if d.kind == kind:
+        return d
+    import dataclasses
+    return dataclasses.replace(d, kind=kind)
 
 
 def analyze(inst: Instance, jars: list[JarInfo], *, other_files: list[Path] | None = None) -> Analysis:
@@ -231,6 +274,10 @@ def analyze(inst: Instance, jars: list[JarInfo], *, other_files: list[Path] | No
     seen_ids: dict[str, JarInfo] = {}
     for jar, mods, nested in selected:
         for m in mods:
+            if m.platform in ("fabric", "quilt") and m.environment == "server":
+                problems.append(Problem(NO_METADATA, INFO, f"{jar.filename}: reine Server-Mod, wird im Client nicht geladen.",
+                                        owner=m, owner_jar=jar))
+                continue
             if m.modid in seen_ids and seen_ids[m.modid] is not jar:
                 problems.append(Problem(DUPLICATE, ERROR,
                                         f"Mod-ID „{m.modid}“ kommt in {seen_ids[m.modid].filename} und {jar.filename} vor "
@@ -259,9 +306,19 @@ def analyze(inst: Instance, jars: list[JarInfo], *, other_files: list[Path] | No
                                                 f"vorhanden ist {lv}.", owner=m, owner_jar=jar, target=inst.loader))
                 except Exception:  # noqa: BLE001
                     pass
+        strict = _forge_mandatory_strict(inst) and m.platform == "forge"
         for d in m.deps:
             if d.side == "SERVER":
                 continue
+            if strict:
+                if not d.has_mandatory:
+                    problems.append(Problem(BAD_METADATA, ERROR,
+                                            f"{label}: Abhängigkeit „{d.modid}“ ohne Pflichtfeld 'mandatory' – Forge "
+                                            f"{inst.mc_version} bricht beim Laden ab (Mod ist für eine neuere Forge-Version).",
+                                            owner=m, owner_jar=jar, dep=d, target=d.modid))
+                    continue
+                if d.kind in ("required", "optional", "incompatible", "discouraged"):
+                    d = _with_kind(d, "required" if d.mandatory else "optional")
             prov = providers.get(d.modid)
             if d.range is None and d.invalid_reason and d.kind in ("required", "optional"):
                 problems.append(Problem(BAD_METADATA, ERROR if _vkind(inst) == "maven" else WARNING,

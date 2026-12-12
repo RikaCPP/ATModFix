@@ -20,6 +20,32 @@ _CAUSED = re.compile(r"Caused by: ([\w.$]+(?:Error|Exception|Throwable))(?::\s*(
 _NOSUCH = re.compile(r"java\.lang\.(NoSuchMethodError|NoSuchFieldError|NoClassDefFoundError|ClassNotFoundException|"
                      r"AbstractMethodError|IncompatibleClassChangeError):\s*'?([^'\n]*)'?")
 _MIXIN_MOD = re.compile(r"(?:Mixin apply for mod|from mod) ([a-z0-9_\-]+)")
+_FIELD_OWNER = re.compile(r"Class ([\w.$/]+) does not have member field")
+_ABSTRACT_OWNER = re.compile(r"of (?:interface|abstract class|class) ([\w.$/]+)")
+_ICCE_OWNER = re.compile(r"(?:Found|Expected) (?:interface|class) ([\w.$/]+)")
+
+
+def owner_class(kind: str, what: str) -> str | None:
+    """Klasse, der die fehlende Methode/das fehlende Feld gehört, aus der JVM-Meldung."""
+    what = what.strip().strip("'")
+    if kind == "NoSuchFieldError":
+        m = _FIELD_OWNER.search(what)
+        if m:
+            return m.group(1).replace("/", ".")
+    if kind in ("AbstractMethodError",):
+        m = _ABSTRACT_OWNER.search(what)
+        return m.group(1).replace("/", ".") if m else None
+    if kind == "IncompatibleClassChangeError":
+        m = _ICCE_OWNER.search(what)
+        return m.group(1).replace("/", ".") if m else None
+    sig = what.split("(")[0].strip()
+    parts = sig.split()
+    if not parts:
+        return None
+    token = parts[-1].replace("/", ".")
+    if kind in ("NoSuchMethodError", "NoSuchFieldError"):
+        return token.rsplit(".", 1)[0] if "." in token else None
+    return token  # NoClassDefFoundError / ClassNotFoundException
 _SUSPECTED = re.compile(r"Suspected Mods?: (.+)")
 _MOD_SECTION = re.compile(r"-- MOD (\S+) --\s*\n\s*Details:\s*\n(.*?)(?=\n-- |\nStacktrace:|\Z)", re.S)
 
@@ -251,9 +277,14 @@ def last_crash(inst: Instance) -> CrashInfo | None:
             for m in j.mods_for(pl):
                 by_modid.setdefault(m.modid, j)
 
+    from .analyze import analyze as _analyze
+    known = {k for k, p in _analyze(inst, current).providers.items() if not p.builtin}
+
     def add_suspect(modid: str, reason: str):
         modid = modid.strip()
         if not modid or modid in _IGNORED_MODULES or any(s.modid == modid for s in info.suspects):
+            return
+        if modid not in known:   # nur echte, installierte Mods (keine Log-Wörter wie "plugin")
             return
         j = by_modid.get(modid)
         ver = None
@@ -282,17 +313,17 @@ def last_crash(inst: Instance) -> CrashInfo | None:
                 add_suspect(m.group(1), "Forge meldet: " + fm.group(1).strip()[:160])
         for m in _NOSUCH.finditer(text):
             kind, what = m.group(1), m.group(2)
-            cls = what.split(" ")[-1].split("(")[0]
-            if kind in ("NoSuchMethodError", "NoSuchFieldError"):
-                cls = ".".join(cls.split(".")[:-1])
+            cls = owner_class(kind, what)
             owner = _class_owner(inst, current, cls) if cls else None
             if owner is not None:
                 om = _first_mod(owner, platforms)
                 if om:
-                    add_suspect(om[0], f"{kind}: {what[:120]} – eine andere Mod erwartet eine andere Version hiervon")
-            break
-        for m in _MIXIN_MOD.finditer(text):
-            add_suspect(m.group(1), "Mixin-Fehler")
+                    add_suspect(om[0], f"{kind}: {what.strip()[:120]} – eine andere Mod erwartet eine andere Version hiervon")
+                    break
+        for line in text.splitlines():
+            if "ixin" in line:
+                for m in _MIXIN_MOD.finditer(line):
+                    add_suspect(m.group(1), "Mixin-Fehler")
         sm = _SUSPECTED.search(report_text)
         if sm and sm.group(1).strip() != "NONE":
             for part in re.findall(r"\(([a-z0-9_\-]+)\)", sm.group(1)):

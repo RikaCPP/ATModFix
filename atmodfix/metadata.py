@@ -41,6 +41,8 @@ class Dependency:
     kind: str               # required | optional | incompatible | discouraged | recommends | breaks | conflicts | suggests
     side: str = "BOTH"
     invalid_reason: str | None = None
+    has_mandatory: bool | None = None   # Forge: war das Feld 'mandatory' vorhanden?
+    mandatory: bool | None = None
 
     def describe_range(self) -> str:
         if self.range is None:
@@ -56,6 +58,7 @@ class ModInfo:
     platform: str                     # forge | neoforge | fabric | quilt
     deps: list[Dependency] = field(default_factory=list)
     provides: list[str] = field(default_factory=list)
+    environment: str = "*"            # Fabric: *, client oder server
     nested_in: str | None = None      # Pfad im Container-Jar, falls eingebettet
     loader_spec: str | None = None    # Forge: loaderVersion-Bereich der modLoader-Sprache
     mod_loader: str | None = None     # Forge: modLoader (javafml, lowcodefml, kotlinforforge ...)
@@ -189,8 +192,10 @@ def _parse_forge_toml(z: zipfile.ZipFile, name: str, platform: str, nested_in: s
                     rng = parse_range("maven", spec)
                 except InvalidRange as e:
                     invalid = str(e)
+            mand = d.get("mandatory")
             info.deps.append(Dependency(modid=str(d["modId"]), spec=spec, range=rng, kind=_forge_kind(d, neo),
-                                        side=str(d.get("side", "BOTH")).upper(), invalid_reason=invalid))
+                                        side=str(d.get("side", "BOTH")).upper(), invalid_reason=invalid,
+                                        has_mandatory=isinstance(mand, bool), mandatory=mand if isinstance(mand, bool) else None))
         mods.append(info)
     return mods, errors
 
@@ -233,9 +238,8 @@ def _parse_fabric_json(z: zipfile.ZipFile, nested_in: str | None) -> tuple[list[
             except FabricVersionError as e:
                 invalid = str(e)
             info.deps.append(Dependency(modid=str(depid), spec=spec, range=rng, kind=kind, invalid_reason=invalid))
-    if env == "server":
-        info.deps = [d for d in info.deps if False]  # reine Server-Mod: im Client egal
-        errors.append("reine Server-Mod (environment=server)")
+    if isinstance(env, str):
+        info.environment = env
     nested = [j.get("file") for j in data.get("jars", []) if isinstance(j, dict) and j.get("file")]
     return [info], errors, nested
 
