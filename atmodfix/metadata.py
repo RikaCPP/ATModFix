@@ -30,7 +30,7 @@ _SERVICE_FILES = (
 )
 
 MAX_NESTING = 4
-MAX_NESTED_SIZE = 256 * 1024 * 1024  # Schutz gegen absurde eingebettete Jars
+MAX_NESTED_SIZE = 64 * 1024 * 1024  # eingebettete Jars werden im Speicher gelesen
 
 
 @dataclass
